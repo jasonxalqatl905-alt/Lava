@@ -30,6 +30,75 @@ if (navToggle && navMenu) {
   });
 }
 
+// Close mobile nav on link click
+document.querySelectorAll('#nav-menu a').forEach((link) => {
+  link.addEventListener('click', () => {
+    if (navMenu?.classList.contains('open')) {
+      navMenu.classList.remove('open');
+      navToggle?.setAttribute('aria-expanded', 'false');
+    }
+  });
+});
+
+// Header scrolled state
+const headerEl = document.querySelector('.site-header');
+const setScrolled = () => {
+  if (!headerEl) return;
+  if (window.scrollY > 12) headerEl.classList.add('scrolled');
+  else headerEl.classList.remove('scrolled');
+};
+window.addEventListener('scroll', setScrolled, { passive: true });
+setScrolled();
+
+// Simple slideshow
+function initSlideshow(root) {
+  const slides = Array.from(root.querySelectorAll('.slide'));
+  const prevBtn = root.querySelector('.slide-btn.prev');
+  const nextBtn = root.querySelector('.slide-btn.next');
+  const indicators = Array.from(root.querySelectorAll('.indicator'));
+  let index = 0;
+  let timerId;
+
+  const show = (i) => {
+    index = (i + slides.length) % slides.length;
+    slides.forEach((s, si) => s.classList.toggle('active', si === index));
+    indicators.forEach((ind, ii) => {
+      const active = ii === index;
+      ind.classList.toggle('active', active);
+      ind.setAttribute('aria-selected', active ? 'true' : 'false');
+      ind.tabIndex = active ? 0 : -1;
+    });
+  };
+
+  const next = () => show(index + 1);
+  const prev = () => show(index - 1);
+
+  prevBtn?.addEventListener('click', prev);
+  nextBtn?.addEventListener('click', next);
+  indicators.forEach((btn, i) => btn.addEventListener('click', () => show(i)));
+
+  // autoplay
+  const start = () => { timerId = window.setInterval(next, 5000); };
+  const stop = () => { window.clearInterval(timerId); };
+  root.addEventListener('mouseenter', stop);
+  root.addEventListener('mouseleave', start);
+  start();
+}
+
+document.querySelectorAll('[data-slideshow]').forEach(initSlideshow);
+
+// Floating buttons
+const toTopBtn = document.querySelector('.floating-btn.to-top');
+const waBtn = document.querySelector('.floating-btn.whatsapp');
+const toggleFloat = () => {
+  const show = window.scrollY > 200;
+  toTopBtn?.classList.toggle('show', show);
+  waBtn?.classList.toggle('show', true);
+};
+window.addEventListener('scroll', toggleFloat, { passive: true });
+window.addEventListener('load', toggleFloat);
+toTopBtn?.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+
 // Set year
 const yearEl = document.getElementById('year');
 if (yearEl) yearEl.textContent = new Date().getFullYear().toString();
