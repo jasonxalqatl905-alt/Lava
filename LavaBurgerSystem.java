@@ -1,7 +1,9 @@
 import javafx.application.Application;
+import javafx.application.Platform;
 import javafx.beans.property.*;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import javafx.concurrent.Task;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
@@ -22,6 +24,10 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.CompletableFuture;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
 import javafx.util.Duration;
@@ -34,10 +40,19 @@ public class LavaBurgerSystem extends Application {
     private double total = 0.0;
     private int orderCounter = 1;
     private Connection connection;
-    // بيانات المبيعات والمخزون
-    private Map<String, Integer> salesData = new HashMap<>();
-    private Map<String, Integer> inventory = new HashMap<>();
-    private Map<String, Double[]> menuPrices = new HashMap<>();
+    
+    // Performance optimizations
+    private final ExecutorService executorService = Executors.newFixedThreadPool(4);
+    private final Map<String, PreparedStatement> preparedStatementCache = new ConcurrentHashMap<>();
+    
+    // Cached data with thread-safe collections
+    private final Map<String, Integer> salesData = new ConcurrentHashMap<>();
+    private final Map<String, Integer> inventory = new ConcurrentHashMap<>();
+    private final Map<String, Double[]> menuPrices = new ConcurrentHashMap<>();
+    
+    // Cache for frequently accessed data
+    private volatile boolean dataInitialized = false;
+    private final Object dataLock = new Object();
 
     // أصناف البيانات المساعدة
     public static class OrderItem {
@@ -162,8 +177,16 @@ public class LavaBurgerSystem extends Application {
             // تحميل درايفر SQLite
             Class.forName("org.sqlite.JDBC");
 
-            // الاتصال بقاعدة البيانات
-            connection = DriverManager.getConnection("jdbc:sqlite:lava_burger.db");
+            // الاتصال بقاعدة البيانات مع تحسينات الأداء
+            connection = DriverManager.getConnection("jdbc:sqlite:lava_burger.db?cache_size=10000&synchronous=NORMAL&journal_mode=WAL");
+            
+            // تحسين إعدادات قاعدة البيانات
+            try (Statement stmt = connection.createStatement()) {
+                stmt.execute("PRAGMA temp_store = MEMORY");
+                stmt.execute("PRAGMA cache_size = 10000");
+                stmt.execute("PRAGMA synchronous = NORMAL");
+                stmt.execute("PRAGMA journal_mode = WAL");
+            }
 
             // إنشاء الجداول إذا لم تكن موجودة
             createTables();
@@ -180,7 +203,7 @@ public class LavaBurgerSystem extends Application {
 
     private void createTables() {
         try (Statement stmt = connection.createStatement()) {
-            // جدول الطلبات
+            // جدول الطلبات مع فهارس للأداء
             String createOrdersTable = "CREATE TABLE IF NOT EXISTS orders (" +
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     "order_number INTEGER, " +
@@ -188,7 +211,7 @@ public class LavaBurgerSystem extends Application {
                     "items TEXT, " +
                     "total REAL)";
 
-            // جدول المخزون
+            // جدول المخزون مع فهارس
             String createInventoryTable = "CREATE TABLE IF NOT EXISTS inventory (" +
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     "item_name TEXT UNIQUE, " +
@@ -196,7 +219,7 @@ public class LavaBurgerSystem extends Application {
                     "threshold INTEGER, " +
                     "unit TEXT)";
 
-            // جدول المبيعات
+            // جدول المبيعات مع فهارس
             String createSalesTable = "CREATE TABLE IF NOT EXISTS sales (" +
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     "item_name TEXT, " +
@@ -207,6 +230,16 @@ public class LavaBurgerSystem extends Application {
             stmt.execute(createOrdersTable);
             stmt.execute(createInventoryTable);
             stmt.execute(createSalesTable);
+
+            // إنشاء فهارس لتحسين الأداء
+            try {
+                stmt.execute("CREATE INDEX IF NOT EXISTS idx_sales_date ON sales(sale_date)");
+                stmt.execute("CREATE INDEX IF NOT EXISTS idx_sales_item ON sales(item_name)");
+                stmt.execute("CREATE INDEX IF NOT EXISTS idx_orders_date ON orders(order_date)");
+            } catch (SQLException e) {
+                // الفهارس قد تكون موجودة بالفعل
+                System.out.println("ℹ️ فهارس قاعدة البيانات موجودة بالفعل");
+            }
 
             // إضافة بيانات أولية للمخزون إذا كان الجدول فارغاً
             initializeInventoryData();
@@ -265,7 +298,33 @@ public class LavaBurgerSystem extends Application {
         }
     }
 
+    // Cache for prepared statements to improve performance
+    private PreparedStatement getCachedPreparedStatement(String sql) throws SQLException {
+        return preparedStatementCache.computeIfAbsent(sql, key -> {
+            try {
+                return connection.prepareStatement(key);
+            } catch (SQLException e) {
+                System.err.println("❌ خطأ في إنشاء PreparedStatement: " + e.getMessage());
+                return null;
+            }
+        });
+    }
+
     private void initializeData() {
+        // تهيئة قائمة الأسعار (الأصناف الحالية والجديدة) - تحميل فوري
+        initializeMenuPrices();
+
+        // تحميل البيانات بشكل غير متزامن لتحسين وقت البدء
+        CompletableFuture.runAsync(() -> {
+            loadSalesData();
+            loadInventoryFromDB();
+            synchronized (dataLock) {
+                dataInitialized = true;
+            }
+        }, executorService);
+    }
+
+    private void initializeMenuPrices() {
         // تهيئة قائمة الأسعار (الأصناف الحالية والجديدة)
         menuPrices.put("سموك تيستي", new Double[]{80.0, 130.0, 180.0});
         menuPrices.put("سموك بيكون", new Double[]{90.0, 140.0, 190.0});
@@ -286,25 +345,21 @@ public class LavaBurgerSystem extends Application {
         menuPrices.put("بطاطس شيدر", new Double[]{15.0, 20.0, 25.0});
         menuPrices.put("بطاطس تشيكن", new Double[]{15.0, 20.0, 25.0});
         menuPrices.put("بطاطس سوبريم", new Double[]{15.0, 20.0, 25.0});
-
-        // تحميل بيانات المبيعات من قاعدة البيانات
-        loadSalesData();
-
-        // تحميل المخزون من قاعدة البيانات
-        loadInventoryFromDB();
     }
 
     private void loadSalesData() {
         try {
             if (connection != null && !connection.isClosed()) {
-                Statement stmt = connection.createStatement();
-                ResultSet rs = stmt.executeQuery("SELECT item_name, SUM(quantity) as total_qty FROM sales GROUP BY item_name");
+                String sql = "SELECT item_name, SUM(quantity) as total_qty FROM sales GROUP BY item_name";
+                try (PreparedStatement pstmt = getCachedPreparedStatement(sql);
+                     ResultSet rs = pstmt.executeQuery()) {
 
-                while (rs.next()) {
-                    salesData.put(rs.getString("item_name"), rs.getInt("total_qty"));
+                    while (rs.next()) {
+                        salesData.put(rs.getString("item_name"), rs.getInt("total_qty"));
+                    }
+
+                    System.out.println("✅ تم تحميل بيانات المبيعات من قاعدة البيانات");
                 }
-
-                System.out.println("✅ تم تحميل بيانات المبيعات من قاعدة البيانات");
             }
         } catch (SQLException e) {
             System.out.println("❌ خطأ في تحميل بيانات المبيعات: " + e.getMessage());
@@ -314,14 +369,16 @@ public class LavaBurgerSystem extends Application {
     private void loadInventoryFromDB() {
         try {
             if (connection != null && !connection.isClosed()) {
-                Statement stmt = connection.createStatement();
-                ResultSet rs = stmt.executeQuery("SELECT * FROM inventory");
+                String sql = "SELECT item_name, quantity FROM inventory";
+                try (PreparedStatement pstmt = getCachedPreparedStatement(sql);
+                     ResultSet rs = pstmt.executeQuery()) {
 
-                while (rs.next()) {
-                    inventory.put(rs.getString("item_name"), rs.getInt("quantity"));
+                    while (rs.next()) {
+                        inventory.put(rs.getString("item_name"), rs.getInt("quantity"));
+                    }
+
+                    System.out.println("✅ تم تحميل بيانات المخزون من قاعدة البيانات");
                 }
-
-                System.out.println("✅ تم تحميل بيانات المخزون من قاعدة البيانات");
             } else {
                 // استخدام بيانات افتراضية إذا لم يكن هناك اتصال بقاعدة البيانات
                 initializeDefaultInventory();
@@ -526,14 +583,18 @@ public class LavaBurgerSystem extends Application {
 
         orderTable = new TableView<>();
         orderTable.setPrefHeight(300);
+        orderTable.setFixedCellSize(25); // تحسين الأداء للجداول الكبيرة
+        orderTable.setEditable(false);
 
         TableColumn<OrderItem, String> nameCol = new TableColumn<>("الاسم");
         nameCol.setCellValueFactory(new PropertyValueFactory<>("name"));
         nameCol.setPrefWidth(200);
+        nameCol.setSortable(false);
 
         TableColumn<OrderItem, Double> priceCol = new TableColumn<>("السعر");
         priceCol.setCellValueFactory(new PropertyValueFactory<>("price"));
         priceCol.setPrefWidth(100);
+        priceCol.setSortable(false);
 
         // تنسيق عمود السعر لعرض العملة
         priceCol.setCellFactory(column -> new TableCell<OrderItem, Double>() {
@@ -650,50 +711,84 @@ public class LavaBurgerSystem extends Application {
             return;
         }
 
-        try {
-            // حفظ الطلب في قاعدة البيانات
-            if (connection != null && !connection.isClosed()) {
-                String items = "";
-                for (OrderItem item : orderTable.getItems()) {
-                    items += item.getName() + ",";
-
-                    // تحديث بيانات المبيعات
-                    salesData.put(item.getName(), salesData.getOrDefault(item.getName(), 0) + 1);
-
-                    // حفظ في جدول المبيعات
-                    String insertSales = "INSERT INTO sales (item_name, quantity, sale_date, order_number) VALUES (?, ?, ?, ?)";
-                    PreparedStatement pstmt = connection.prepareStatement(insertSales);
-                    pstmt.setString(1, item.getName());
-                    pstmt.setInt(2, 1);
-                    pstmt.setString(3, LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
-                    pstmt.setInt(4, orderCounter);
-                    pstmt.executeUpdate();
+        // تشغيل عملية الدفع بشكل غير متزامن
+        Task<Void> checkoutTask = new Task<Void>() {
+            @Override
+            protected Void call() throws Exception {
+                if (connection != null && !connection.isClosed()) {
+                    // استخدام batch operations لتحسين الأداء
+                    connection.setAutoCommit(false);
+                    
+                    try {
+                        String items = "";
+                        String insertSales = "INSERT INTO sales (item_name, quantity, sale_date, order_number) VALUES (?, ?, ?, ?)";
+                        String insertOrder = "INSERT INTO orders (order_number, order_date, items, total) VALUES (?, ?, ?, ?)";
+                        
+                        try (PreparedStatement salesStmt = getCachedPreparedStatement(insertSales);
+                             PreparedStatement orderStmt = getCachedPreparedStatement(insertOrder)) {
+                            
+                            String currentTime = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+                            
+                            // إضافة عناصر المبيعات
+                            for (OrderItem item : orderTable.getItems()) {
+                                items += item.getName() + ",";
+                                
+                                // تحديث بيانات المبيعات في الذاكرة
+                                salesData.put(item.getName(), salesData.getOrDefault(item.getName(), 0) + 1);
+                                
+                                // إضافة إلى batch
+                                salesStmt.setString(1, item.getName());
+                                salesStmt.setInt(2, 1);
+                                salesStmt.setString(3, currentTime);
+                                salesStmt.setInt(4, orderCounter);
+                                salesStmt.addBatch();
+                            }
+                            
+                            // تنفيذ batch المبيعات
+                            salesStmt.executeBatch();
+                            
+                            // حفظ الطلب
+                            orderStmt.setInt(1, orderCounter);
+                            orderStmt.setString(2, currentTime);
+                            orderStmt.setString(3, items);
+                            orderStmt.setDouble(4, total);
+                            orderStmt.executeUpdate();
+                            
+                            connection.commit();
+                        }
+                        
+                        // فتح درج الفلوس وطباعة الفاتورة
+                        Platform.runLater(() -> {
+                            openCashDrawer();
+                            printInvoice();
+                            showAlert("نجاح", "تم إنهاء الطلب رقم " + orderCounter + " بنجاح. المجموع: " + total + " ج.م");
+                            
+                            // تحديث واجهة المستخدم
+                            orderCounter++;
+                            orderNumberLabel.setText(String.valueOf(orderCounter));
+                            clearOrder();
+                        });
+                        
+                    } catch (SQLException e) {
+                        connection.rollback();
+                        throw e;
+                    } finally {
+                        connection.setAutoCommit(true);
+                    }
                 }
-
-                // حفظ الطلب
-                String insertOrder = "INSERT INTO orders (order_number, order_date, items, total) VALUES (?, ?, ?, ?)";
-                PreparedStatement pstmt = connection.prepareStatement(insertOrder);
-                pstmt.setInt(1, orderCounter);
-                pstmt.setString(2, LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
-                pstmt.setString(3, items);
-                pstmt.setDouble(4, total);
-                pstmt.executeUpdate();
-
-                // فتح درج الفلوس وطباعة الفاتورة
-                openCashDrawer();
-                printInvoice();
-
-                showAlert("نجاح", "تم إنهاء الطلب رقم " + orderCounter + " بنجاح. المجموع: " + total + " ج.م");
-
-                // تحديث واجهة المستخدم
-                orderCounter++;
-                orderNumberLabel.setText(String.valueOf(orderCounter));
-                clearOrder();
+                return null;
             }
-        } catch (SQLException e) {
-            System.out.println("❌ خطأ في حفظ الطلب: " + e.getMessage());
-            showAlert("خطأ", "تعذر حفظ الطلب في قاعدة البيانات");
-        }
+            
+            @Override
+            protected void failed() {
+                Platform.runLater(() -> {
+                    System.out.println("❌ خطأ في حفظ الطلب: " + getException().getMessage());
+                    showAlert("خطأ", "تعذر حفظ الطلب في قاعدة البيانات");
+                });
+            }
+        };
+        
+        executorService.submit(checkoutTask);
     }
 
     private void openCashDrawer() {
@@ -790,20 +885,104 @@ public class LavaBurgerSystem extends Application {
         // تبويب للتقارير
         TabPane tabPane = new TabPane();
 
-        // تبويب تقارير اليوم
+        // تبويب تقارير اليوم مع lazy loading
         Tab dailyTab = new Tab("مبيعات اليوم");
         dailyTab.setClosable(false);
-        dailyTab.setContent(createDailyReportsPage());
+        dailyTab.setContent(createLoadingIndicator());
+        
+        // تحميل محتوى التبويب عند الحاجة
+        dailyTab.setOnSelectionChanged(event -> {
+            if (dailyTab.isSelected() && dailyTab.getContent() instanceof ProgressIndicator) {
+                loadDailyReportsAsync(dailyTab);
+            }
+        });
 
-        // تبويب التقارير حسب الفترة
+        // تبويب التقارير حسب الفترة مع lazy loading
         Tab periodTab = new Tab("التقارير حسب الفترة");
         periodTab.setClosable(false);
-        periodTab.setContent(createPeriodReportsPage());
+        periodTab.setContent(createLoadingIndicator());
+        
+        periodTab.setOnSelectionChanged(event -> {
+            if (periodTab.isSelected() && periodTab.getContent() instanceof ProgressIndicator) {
+                loadPeriodReportsAsync(periodTab);
+            }
+        });
 
         tabPane.getTabs().addAll(dailyTab, periodTab);
 
         reportsPane.getChildren().addAll(title, tabPane);
         return reportsPane;
+    }
+
+    private Pane createLoadingIndicator() {
+        VBox loadingPane = new VBox(20);
+        loadingPane.setAlignment(Pos.CENTER);
+        loadingPane.setPadding(new Insets(50));
+        
+        ProgressIndicator progress = new ProgressIndicator();
+        progress.setPrefSize(50, 50);
+        
+        Label loadingLabel = new Label("جاري التحميل...");
+        loadingLabel.setFont(Font.font("Arial", 14));
+        
+        loadingPane.getChildren().addAll(progress, loadingLabel);
+        return loadingPane;
+    }
+
+    private void loadDailyReportsAsync(Tab tab) {
+        Task<Pane> loadTask = new Task<Pane>() {
+            @Override
+            protected Pane call() throws Exception {
+                // انتظار حتى يتم تحميل البيانات
+                while (!dataInitialized) {
+                    Thread.sleep(100);
+                }
+                return createDailyReportsPage();
+            }
+            
+            @Override
+            protected void succeeded() {
+                Platform.runLater(() -> tab.setContent(getValue()));
+            }
+            
+            @Override
+            protected void failed() {
+                Platform.runLater(() -> {
+                    VBox errorPane = new VBox(10);
+                    errorPane.setAlignment(Pos.CENTER);
+                    errorPane.getChildren().add(new Label("خطأ في تحميل التقرير"));
+                    tab.setContent(errorPane);
+                });
+            }
+        };
+        
+        executorService.submit(loadTask);
+    }
+
+    private void loadPeriodReportsAsync(Tab tab) {
+        Task<Pane> loadTask = new Task<Pane>() {
+            @Override
+            protected Pane call() throws Exception {
+                return createPeriodReportsPage();
+            }
+            
+            @Override
+            protected void succeeded() {
+                Platform.runLater(() -> tab.setContent(getValue()));
+            }
+            
+            @Override
+            protected void failed() {
+                Platform.runLater(() -> {
+                    VBox errorPane = new VBox(10);
+                    errorPane.setAlignment(Pos.CENTER);
+                    errorPane.getChildren().add(new Label("خطأ في تحميل التقرير"));
+                    tab.setContent(errorPane);
+                });
+            }
+        };
+        
+        executorService.submit(loadTask);
     }
 
     private Pane createDailyReportsPage() {
@@ -833,18 +1012,23 @@ public class LavaBurgerSystem extends Application {
 
         barChart.getData().add(series);
 
-        // جدول المبيعات
+        // جدول المبيعات مع تحسينات الأداء
         TableView<SalesReport> salesTable = new TableView<>();
         salesTable.setPrefHeight(200);
+        salesTable.setFixedCellSize(25);
+        salesTable.setEditable(false);
 
         TableColumn<SalesReport, String> itemCol = new TableColumn<>("المنتج");
         itemCol.setCellValueFactory(new PropertyValueFactory<>("itemName"));
+        itemCol.setSortable(false);
 
         TableColumn<SalesReport, Integer> qtyCol = new TableColumn<>("الكمية");
         qtyCol.setCellValueFactory(new PropertyValueFactory<>("quantity"));
+        qtyCol.setSortable(false);
 
         TableColumn<SalesReport, Double> revenueCol = new TableColumn<>("الإيرادات");
         revenueCol.setCellValueFactory(new PropertyValueFactory<>("revenue"));
+        revenueCol.setSortable(false);
 
         // تنسيق عمود الإيرادات لعرض العملة
         revenueCol.setCellFactory(column -> new TableCell<SalesReport, Double>() {
@@ -1231,6 +1415,31 @@ public class LavaBurgerSystem extends Application {
         alert.setHeaderText(null);
         alert.setContentText(message);
         alert.showAndWait();
+    }
+
+    @Override
+    public void stop() {
+        // تنظيف الموارد عند إغلاق التطبيق
+        try {
+            if (connection != null && !connection.isClosed()) {
+                // إغلاق prepared statements
+                for (PreparedStatement stmt : preparedStatementCache.values()) {
+                    if (stmt != null && !stmt.isClosed()) {
+                        stmt.close();
+                    }
+                }
+                preparedStatementCache.clear();
+                
+                connection.close();
+                System.out.println("✅ تم إغلاق اتصال قاعدة البيانات");
+            }
+        } catch (SQLException e) {
+            System.err.println("❌ خطأ في إغلاق قاعدة البيانات: " + e.getMessage());
+        }
+        
+        // إغلاق thread pool
+        executorService.shutdown();
+        System.out.println("✅ تم إغلاق thread pool");
     }
 
     public static void main(String[] args) {
