@@ -1,4 +1,5 @@
 import javafx.application.Application;
+import javafx.application.Platform;
 import javafx.beans.property.*;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -22,9 +23,11 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
 import javafx.util.Duration;
+import javafx.concurrent.Task;
 
 public class LavaBurgerSystem extends Application {
 
@@ -34,10 +37,18 @@ public class LavaBurgerSystem extends Application {
     private double total = 0.0;
     private int orderCounter = 1;
     private Connection connection;
+    // Cached pages to avoid rebuilding UI repeatedly
+    private Pane posPage, reportsPage, inventoryPage, settingsPage;
     // بيانات المبيعات والمخزون
-    private Map<String, Integer> salesData = new HashMap<>();
-    private Map<String, Integer> inventory = new HashMap<>();
+    private Map<String, Integer> salesData = new ConcurrentHashMap<>();
+    private Map<String, Integer> inventory = new ConcurrentHashMap<>();
     private Map<String, Double[]> menuPrices = new HashMap<>();
+
+    // منسقات التاريخ/الوقت لتقليل إنشاء الكائنات المتكرر
+    private static final DateTimeFormatter FMT_DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+    private static final DateTimeFormatter FMT_TIME = DateTimeFormatter.ofPattern("HH:mm");
+    private static final DateTimeFormatter FMT_DATETIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter FMT_FILENAME = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss");
 
     // أصناف البيانات المساعدة
     public static class OrderItem {
@@ -129,10 +140,7 @@ public class LavaBurgerSystem extends Application {
     public void start(Stage primaryStage) {
         primaryStage.setTitle("نظام Lava Burger - نقطة البيع");
 
-        // الاتصال بقاعدة البيانات
-        connectToDatabase();
-
-        // تهيئة البيانات
+        // تهيئة البيانات الثابتة فقط (بدون عمليات قاعدة البيانات)
         initializeData();
 
         root = new BorderPane();
@@ -147,7 +155,7 @@ public class LavaBurgerSystem extends Application {
         root.setTop(header);
 
         // المحتوى الرئيسي (الصفحة الافتراضية)
-        root.setCenter(createPOSPage());
+        root.setCenter(getPOSPage());
 
         Scene scene = new Scene(root, 1200, 800);
         primaryStage.setScene(scene);
@@ -155,6 +163,9 @@ public class LavaBurgerSystem extends Application {
 
         // تحديث الوقت
         updateTime();
+
+        // تهيئة قاعدة البيانات وتحميل البيانات الثقيلة في الخلفية لتسريع الإقلاع
+        initializeDatabaseAsync();
     }
 
     private void connectToDatabase() {
@@ -174,7 +185,7 @@ public class LavaBurgerSystem extends Application {
             System.out.println("✅ تم الاتصال بقاعدة البيانات بنجاح!");
         } catch (Exception e) {
             System.out.println("❌ خطأ في الاتصال بقاعدة البيانات: " + e.getMessage());
-            showAlert("تحذير", "تعذر الاتصال بقاعدة البيانات. سيتم العمل في الوضع المحلي.");
+            Platform.runLater(() -> showAlert("تحذير", "تعذر الاتصال بقاعدة البيانات. سيتم العمل في الوضع المحلي."));
         }
     }
 
@@ -207,6 +218,19 @@ public class LavaBurgerSystem extends Application {
             stmt.execute(createOrdersTable);
             stmt.execute(createInventoryTable);
             stmt.execute(createSalesTable);
+
+            // تحسينات أداء SQLite
+            try {
+                stmt.execute("PRAGMA journal_mode=WAL");
+                stmt.execute("PRAGMA synchronous=NORMAL");
+            } catch (SQLException ignored) { /* قد لا تدعم بعض الإصدارات */ }
+
+            // فهارس لتسريع الاستعلامات
+            try {
+                stmt.execute("CREATE INDEX IF NOT EXISTS idx_sales_date ON sales(date(sale_date))");
+                stmt.execute("CREATE INDEX IF NOT EXISTS idx_sales_item ON sales(item_name)");
+                stmt.execute("CREATE INDEX IF NOT EXISTS idx_orders_number ON orders(order_number)");
+            } catch (SQLException ignored) { }
 
             // إضافة بيانات أولية للمخزون إذا كان الجدول فارغاً
             initializeInventoryData();
@@ -286,23 +310,17 @@ public class LavaBurgerSystem extends Application {
         menuPrices.put("بطاطس شيدر", new Double[]{15.0, 20.0, 25.0});
         menuPrices.put("بطاطس تشيكن", new Double[]{15.0, 20.0, 25.0});
         menuPrices.put("بطاطس سوبريم", new Double[]{15.0, 20.0, 25.0});
-
-        // تحميل بيانات المبيعات من قاعدة البيانات
-        loadSalesData();
-
-        // تحميل المخزون من قاعدة البيانات
-        loadInventoryFromDB();
     }
 
     private void loadSalesData() {
         try {
             if (connection != null && !connection.isClosed()) {
-                Statement stmt = connection.createStatement();
-                ResultSet rs = stmt.executeQuery("SELECT item_name, SUM(quantity) as total_qty FROM sales GROUP BY item_name");
-
-                while (rs.next()) {
-                    salesData.put(rs.getString("item_name"), rs.getInt("total_qty"));
-                }
+        try (Statement stmt = connection.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT item_name, SUM(quantity) as total_qty FROM sales GROUP BY item_name")) {
+            while (rs.next()) {
+                salesData.put(rs.getString("item_name"), rs.getInt("total_qty"));
+            }
+        }
 
                 System.out.println("✅ تم تحميل بيانات المبيعات من قاعدة البيانات");
             }
@@ -314,12 +332,12 @@ public class LavaBurgerSystem extends Application {
     private void loadInventoryFromDB() {
         try {
             if (connection != null && !connection.isClosed()) {
-                Statement stmt = connection.createStatement();
-                ResultSet rs = stmt.executeQuery("SELECT * FROM inventory");
-
-                while (rs.next()) {
-                    inventory.put(rs.getString("item_name"), rs.getInt("quantity"));
-                }
+        try (Statement stmt = connection.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT * FROM inventory")) {
+            while (rs.next()) {
+                inventory.put(rs.getString("item_name"), rs.getInt("quantity"));
+            }
+        }
 
                 System.out.println("✅ تم تحميل بيانات المخزون من قاعدة البيانات");
             } else {
@@ -370,10 +388,10 @@ public class LavaBurgerSystem extends Application {
         styleSidebarButton(inventoryBtn);
         styleSidebarButton(settingsBtn);
 
-        posBtn.setOnAction(e -> root.setCenter(createPOSPage()));
-        reportsBtn.setOnAction(e -> root.setCenter(createReportsPage()));
-        inventoryBtn.setOnAction(e -> root.setCenter(createInventoryPage()));
-        settingsBtn.setOnAction(e -> root.setCenter(createSettingsPage()));
+        posBtn.setOnAction(e -> root.setCenter(getPOSPage()));
+        reportsBtn.setOnAction(e -> root.setCenter(getReportsPage()));
+        inventoryBtn.setOnAction(e -> root.setCenter(getInventoryPage()));
+        settingsBtn.setOnAction(e -> root.setCenter(getSettingsPage()));
 
         sidebar.getChildren().addAll(posBtn, reportsBtn, inventoryBtn, settingsBtn);
         return sidebar;
@@ -403,7 +421,7 @@ public class LavaBurgerSystem extends Application {
         Label dateTitle = new Label("التاريخ:");
         dateTitle.setTextFill(Color.WHITE);
         dateTitle.setFont(Font.font("Arial", FontWeight.BOLD, 14));
-        Label dateValue = new Label(LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd")));
+        Label dateValue = new Label(LocalDate.now().format(FMT_DATE));
         dateValue.setTextFill(Color.WHITE);
         dateValue.setFont(Font.font("Arial", 14));
         dateBox.getChildren().addAll(dateTitle, dateValue);
@@ -423,7 +441,7 @@ public class LavaBurgerSystem extends Application {
         Label timeTitle = new Label("الوقت");
         timeTitle.setTextFill(Color.WHITE);
         timeTitle.setFont(Font.font("Arial", FontWeight.BOLD, 14));
-        timeLabel = new Label(LocalDateTime.now().format(DateTimeFormatter.ofPattern("HH:mm")));
+        timeLabel = new Label(LocalDateTime.now().format(FMT_TIME));
         timeLabel.setTextFill(Color.WHITE);
         timeLabel.setFont(Font.font("Arial", 14));
         timeBox.getChildren().addAll(timeTitle, timeLabel);
@@ -448,71 +466,16 @@ public class LavaBurgerSystem extends Application {
         menuTitle.setFont(Font.font("Arial", FontWeight.BOLD, 18));
         menuTitle.setStyle("-fx-underline: true; -fx-text-fill: #d9534f;");
 
-        // أكورديون للبرجر اللحم
-        TitledPane burgersPane = new TitledPane();
-        burgersPane.setText("🍔 برجر لحم");
-        burgersPane.setExpanded(true);
-        burgersPane.setStyle("-fx-font-size: 14; -fx-font-weight: bold;");
+        // فئات القائمة (إنشاء كسول لتقليل وقت التحميل الأولي)
+        String[] burgersItemsArr = {"سموك تيستي", "سموك بيكون", "مايجي تشيز", "ألفا زنجر", "سماير برجر", "سماير بيكون", "مايجي قيستي", "ألفا برجر"};
+        String[] chickenItemsArr = {"تشكن رانش", "تشكن سبيشيال", "تشكن زنجر", "دبل لافا تشكن"};
+        String[] sidesItemsArr = {"بطاطس", "بطاطس شيدر", "بطاطس تشيكن", "بطاطس سوبريم"};
+        String[] drinksItemsArr = {"مشروب"};
 
-        VBox burgersItems = new VBox(10);
-        burgersItems.setPadding(new Insets(10));
-
-        // عناصر البرجر اللحم
-        addMenuItemWithSizes(burgersItems, "سموك تيستي", menuPrices.get("سموك تيستي"));
-        addMenuItemWithSizes(burgersItems, "سموك بيكون", menuPrices.get("سموك بيكون"));
-        addMenuItemWithSizes(burgersItems, "مايجي تشيز", menuPrices.get("مايجي تشيز"));
-        addMenuItemWithSizes(burgersItems, "ألفا زنجر", menuPrices.get("ألفا زنجر"));
-        addMenuItemWithSizes(burgersItems, "سماير برجر", menuPrices.get("سماير برجر"));
-        addMenuItemWithSizes(burgersItems, "سماير بيكون", menuPrices.get("سماير بيكون"));
-        addMenuItemWithSizes(burgersItems, "مايجي قيستي", menuPrices.get("مايجي قيستي"));
-        addMenuItemWithSizes(burgersItems, "ألفا برجر", menuPrices.get("ألفا برجر"));
-
-        burgersPane.setContent(burgersItems);
-
-        // أكورديون للدجاج
-        TitledPane chickenPane = new TitledPane();
-        chickenPane.setText("🍗 برجر دجاج");
-        chickenPane.setExpanded(false);
-        chickenPane.setStyle("-fx-font-size: 14; -fx-font-weight: bold;");
-
-        VBox chickenItems = new VBox(10);
-        chickenItems.setPadding(new Insets(10));
-
-        addMenuItemWithSizes(chickenItems, "تشكن رانش", menuPrices.get("تشكن رانش"));
-        addMenuItemWithSizes(chickenItems, "تشكن سبيشيال", menuPrices.get("تشكن سبيشيال"));
-        addMenuItemWithSizes(chickenItems, "تشكن زنجر", menuPrices.get("تشكن زنجر"));
-        addMenuItemWithSizes(chickenItems, "دبل لافا تشكن", menuPrices.get("دبل لافا تشكن"));
-
-        chickenPane.setContent(chickenItems);
-
-        // أكورديون للمقبلات
-        TitledPane sidesPane = new TitledPane();
-        sidesPane.setText("🍟 مقبلات");
-        sidesPane.setExpanded(false);
-        sidesPane.setStyle("-fx-font-size: 14; -fx-font-weight: bold;");
-
-        VBox sidesItems = new VBox(10);
-        sidesItems.setPadding(new Insets(10));
-
-        addMenuItemWithSizes(sidesItems, "بطاطس", menuPrices.get("بطاطس"));
-        addMenuItemWithSizes(sidesItems, "بطاطس شيدر", menuPrices.get("بطاطس شيدر"));
-        addMenuItemWithSizes(sidesItems, "بطاطس تشيكن", menuPrices.get("بطاطس تشيكن"));
-        addMenuItemWithSizes(sidesItems, "بطاطس سوبريم", menuPrices.get("بطاطس سوبريم"));
-
-        sidesPane.setContent(sidesItems);
-
-        // أكورديون للمشروبات
-        TitledPane drinksPane = new TitledPane();
-        drinksPane.setText("🥤 مشروبات");
-        drinksPane.setExpanded(false);
-        drinksPane.setStyle("-fx-font-size: 14; -fx-font-weight: bold;");
-
-        VBox drinksItems = new VBox(10);
-        drinksItems.setPadding(new Insets(10));
-
-        addMenuItemWithSizes(drinksItems, "مشروب", menuPrices.get("مشروب"));
-
-        drinksPane.setContent(drinksItems);
+        TitledPane burgersPane = createLazyCategoryPane("🍔 برجر لحم", burgersItemsArr, true);
+        TitledPane chickenPane = createLazyCategoryPane("🍗 برجر دجاج", chickenItemsArr, false);
+        TitledPane sidesPane = createLazyCategoryPane("🍟 مقبلات", sidesItemsArr, false);
+        TitledPane drinksPane = createLazyCategoryPane("🥤 مشروبات", drinksItemsArr, false);
 
         menuSection.getChildren().addAll(menuTitle, burgersPane, chickenPane, sidesPane, drinksPane);
 
@@ -589,6 +552,35 @@ public class LavaBurgerSystem extends Application {
         return posPane;
     }
 
+    private TitledPane createLazyCategoryPane(String title, String[] itemNames, boolean expanded) {
+        TitledPane pane = new TitledPane();
+        pane.setText(title);
+        pane.setStyle("-fx-font-size: 14; -fx-font-weight: bold;");
+        pane.setExpanded(expanded);
+
+        if (expanded) {
+            VBox content = new VBox(10);
+            content.setPadding(new Insets(10));
+            for (String itemName : itemNames) {
+                addMenuItemWithSizes(content, itemName, menuPrices.get(itemName));
+            }
+            pane.setContent(content);
+        } else {
+            pane.setContent(null);
+            pane.expandedProperty().addListener((obs, wasExpanded, isNowExpanded) -> {
+                if (isNowExpanded && pane.getContent() == null) {
+                    VBox content = new VBox(10);
+                    content.setPadding(new Insets(10));
+                    for (String itemName : itemNames) {
+                        addMenuItemWithSizes(content, itemName, menuPrices.get(itemName));
+                    }
+                    pane.setContent(content);
+                }
+            });
+        }
+        return pane;
+    }
+
     private void addMenuItemWithSizes(VBox container, String itemName, Double[] prices) {
         VBox itemBox = new VBox(5);
         itemBox.setStyle("-fx-border-color: #eee; -fx-border-radius: 5; -fx-padding: 10;");
@@ -653,31 +645,48 @@ public class LavaBurgerSystem extends Application {
         try {
             // حفظ الطلب في قاعدة البيانات
             if (connection != null && !connection.isClosed()) {
-                String items = "";
-                for (OrderItem item : orderTable.getItems()) {
-                    items += item.getName() + ",";
+                StringBuilder itemsBuilder = new StringBuilder();
 
-                    // تحديث بيانات المبيعات
-                    salesData.put(item.getName(), salesData.getOrDefault(item.getName(), 0) + 1);
+                connection.setAutoCommit(false);
 
-                    // حفظ في جدول المبيعات
-                    String insertSales = "INSERT INTO sales (item_name, quantity, sale_date, order_number) VALUES (?, ?, ?, ?)";
-                    PreparedStatement pstmt = connection.prepareStatement(insertSales);
-                    pstmt.setString(1, item.getName());
-                    pstmt.setInt(2, 1);
-                    pstmt.setString(3, LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
-                    pstmt.setInt(4, orderCounter);
-                    pstmt.executeUpdate();
-                }
-
-                // حفظ الطلب
+                String insertSales = "INSERT INTO sales (item_name, quantity, sale_date, order_number) VALUES (?, ?, ?, ?)";
                 String insertOrder = "INSERT INTO orders (order_number, order_date, items, total) VALUES (?, ?, ?, ?)";
-                PreparedStatement pstmt = connection.prepareStatement(insertOrder);
-                pstmt.setInt(1, orderCounter);
-                pstmt.setString(2, LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
-                pstmt.setString(3, items);
-                pstmt.setDouble(4, total);
-                pstmt.executeUpdate();
+
+                try (PreparedStatement salesStmt = connection.prepareStatement(insertSales);
+                     PreparedStatement orderStmt = connection.prepareStatement(insertOrder)) {
+
+                    String nowStr = LocalDateTime.now().format(FMT_DATETIME);
+
+                    for (OrderItem item : orderTable.getItems()) {
+                        itemsBuilder.append(item.getName()).append(',');
+
+                        // تحديث بيانات المبيعات في الذاكرة
+                        salesData.put(item.getName(), salesData.getOrDefault(item.getName(), 0) + 1);
+
+                        // Batch insert للمبيعات
+                        salesStmt.setString(1, item.getName());
+                        salesStmt.setInt(2, 1);
+                        salesStmt.setString(3, nowStr);
+                        salesStmt.setInt(4, orderCounter);
+                        salesStmt.addBatch();
+                    }
+
+                    salesStmt.executeBatch();
+
+                    // حفظ الطلب
+                    orderStmt.setInt(1, orderCounter);
+                    orderStmt.setString(2, nowStr);
+                    orderStmt.setString(3, itemsBuilder.toString());
+                    orderStmt.setDouble(4, total);
+                    orderStmt.executeUpdate();
+
+                    connection.commit();
+                } catch (SQLException ex) {
+                    connection.rollback();
+                    throw ex;
+                } finally {
+                    try { connection.setAutoCommit(true); } catch (SQLException ignore) { }
+                }
 
                 // فتح درج الفلوس وطباعة الفاتورة
                 openCashDrawer();
@@ -694,6 +703,87 @@ public class LavaBurgerSystem extends Application {
             System.out.println("❌ خطأ في حفظ الطلب: " + e.getMessage());
             showAlert("خطأ", "تعذر حفظ الطلب في قاعدة البيانات");
         }
+    }
+
+    private Pane getPOSPage() {
+        if (posPage == null) {
+            posPage = createPOSPage();
+        }
+        return posPage;
+    }
+
+    private Pane getReportsPage() {
+        if (reportsPage == null) {
+            reportsPage = createReportsPage();
+        }
+        return reportsPage;
+    }
+
+    private Pane getInventoryPage() {
+        if (inventoryPage == null) {
+            inventoryPage = createInventoryPage();
+        }
+        return inventoryPage;
+    }
+
+    private Pane getSettingsPage() {
+        if (settingsPage == null) {
+            settingsPage = createSettingsPage();
+        }
+        return settingsPage;
+    }
+
+    private void initializeDatabaseAsync() {
+        Task<Void> task = new Task<Void>() {
+            @Override
+            protected Void call() {
+                connectToDatabase();
+                // تحميل البيانات الثقيلة بعد الاتصال
+                loadSalesData();
+                loadInventoryFromDB();
+                return null;
+            }
+        };
+
+        task.setOnSucceeded(e -> {
+            if (orderNumberLabel != null) {
+                orderNumberLabel.setText(String.valueOf(orderCounter));
+            }
+            refreshUIAfterDataLoad();
+        });
+
+        task.setOnFailed(e -> {
+            Throwable ex = task.getException();
+            System.out.println("❌ فشل تهيئة قاعدة البيانات: " + (ex != null ? ex.getMessage() : ""));
+            Platform.runLater(() -> showAlert("تحذير", "تعذر تهيئة قاعدة البيانات. سيتم العمل في الوضع المحلي."));
+        });
+
+        Thread t = new Thread(task, "db-init-thread");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void refreshUIAfterDataLoad() {
+        Platform.runLater(() -> {
+            // إذا كانت الصفحات المعروضة تعتمد على البيانات، قم بإعادة بنائها
+            if (root != null) {
+                if (reportsPage != null && root.getCenter() == reportsPage) {
+                    reportsPage = createReportsPage();
+                    root.setCenter(reportsPage);
+                } else {
+                    // تفريغ الكاش لإعادة البناء عند فتحها لاحقاً
+                    reportsPage = null;
+                }
+
+                if (inventoryPage != null && root.getCenter() == inventoryPage) {
+                    inventoryPage = createInventoryPage();
+                    root.setCenter(inventoryPage);
+                } else {
+                    // تفريغ الكاش لإعادة البناء عند فتحها لاحقاً
+                    inventoryPage = null;
+                }
+            }
+        });
     }
 
     private void openCashDrawer() {
@@ -730,7 +820,7 @@ public class LavaBurgerSystem extends Application {
             invoiceContent.append("==================================================\n");
             invoiceContent.append(String.format("رقم الفاتورة: #%d\n", orderCounter));
             invoiceContent.append(String.format("التاريخ: %s\n", LocalDate.now()));
-            invoiceContent.append(String.format("الوقت: %s\n", LocalDateTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))));
+            invoiceContent.append(String.format("الوقت: %s\n", LocalDateTime.now().format(FMT_TIME)));
             invoiceContent.append("==================================================\n");
             invoiceContent.append("المنتج               الكمية   السعر   الإجمالي\n");
             invoiceContent.append("--------------------------------------------------\n");
@@ -767,7 +857,7 @@ public class LavaBurgerSystem extends Application {
     private void saveInvoiceToFile(String content) {
         try {
             String fileName = "invoice_" + orderCounter + "_" +
-                    LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")) + ".txt";
+                    LocalDateTime.now().format(FMT_FILENAME) + ".txt";
             java.nio.file.Files.write(
                     java.nio.file.Paths.get(fileName),
                     content.getBytes("UTF-8")
@@ -973,36 +1063,38 @@ public class LavaBurgerSystem extends Application {
                         "FROM sales s WHERE date(s.sale_date) BETWEEN ? AND ? " +
                         "ORDER BY s.sale_date";
 
-                PreparedStatement pstmt = connection.prepareStatement(query);
-                pstmt.setString(1, start.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")));
-                pstmt.setString(2, end.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")));
+                try (PreparedStatement pstmt = connection.prepareStatement(query)) {
+                    pstmt.setString(1, start.format(FMT_DATE));
+                    pstmt.setString(2, end.format(FMT_DATE));
 
-                ResultSet rs = pstmt.executeQuery();
-                int counter = 1;
-                double totalRevenue = 0.0;
+                    try (ResultSet rs = pstmt.executeQuery()) {
+                        int counter = 1;
+                        double totalRevenue = 0.0;
 
-                while (rs.next()) {
-                    String itemName = rs.getString("item_name");
-                    int quantity = rs.getInt("quantity");
-                    double price = calculateItemPrice(itemName);
-                    double totalPrice = price * quantity;
-                    totalRevenue += totalPrice;
+                        while (rs.next()) {
+                            String itemName = rs.getString("item_name");
+                            int quantity = rs.getInt("quantity");
+                            double price = calculateItemPrice(itemName);
+                            double totalPrice = price * quantity;
+                            totalRevenue += totalPrice;
 
-                    reportData.add(new SalesRecord(
-                            counter++,
-                            itemName + " (x" + quantity + ")",
-                            quantity,
-                            totalPrice
-                    ));
+                            reportData.add(new SalesRecord(
+                                    counter++,
+                                    itemName + " (x" + quantity + ")",
+                                    quantity,
+                                    totalPrice
+                            ));
+                        }
+
+                        // إضافة صف الإجمالي
+                        reportData.add(new SalesRecord(
+                                counter,
+                                "الإجمالي",
+                                0,
+                                totalRevenue
+                        ));
+                    }
                 }
-
-                // إضافة صف الإجمالي
-                reportData.add(new SalesRecord(
-                        counter,
-                        "الإجمالي",
-                        0,
-                        totalRevenue
-                ));
             }
         } catch (SQLException e) {
             System.out.println("❌ خطأ في تحميل تقرير المبيعات: " + e.getMessage());
@@ -1165,12 +1257,13 @@ public class LavaBurgerSystem extends Application {
 
                 if (connection != null && !connection.isClosed()) {
                     String sql = "INSERT INTO inventory (item_name, quantity, threshold, unit) VALUES (?, ?, ?, ?)";
-                    PreparedStatement pstmt = connection.prepareStatement(sql);
-                    pstmt.setString(1, name);
-                    pstmt.setInt(2, quantity);
-                    pstmt.setInt(3, threshold);
-                    pstmt.setString(4, unit);
-                    pstmt.executeUpdate();
+                    try (PreparedStatement pstmt = connection.prepareStatement(sql)) {
+                        pstmt.setString(1, name);
+                        pstmt.setInt(2, quantity);
+                        pstmt.setInt(3, threshold);
+                        pstmt.setString(4, unit);
+                        pstmt.executeUpdate();
+                    }
 
                     inventory.put(name, quantity);
                     showAlert("نجاح", "تم إضافة الصنف بنجاح");
@@ -1219,7 +1312,7 @@ public class LavaBurgerSystem extends Application {
     private void updateTime() {
         // تحديث الوقت كل دقيقة
         Timeline timeline = new Timeline(new KeyFrame(Duration.minutes(1), event -> {
-            timeLabel.setText(LocalDateTime.now().format(DateTimeFormatter.ofPattern("HH:mm")));
+            timeLabel.setText(LocalDateTime.now().format(FMT_TIME));
         }));
         timeline.setCycleCount(Timeline.INDEFINITE);
         timeline.play();
