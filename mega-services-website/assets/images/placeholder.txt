@@ -1,0 +1,61 @@
+# Image Placeholders for Mega Services Website
+
+This folder contains placeholder references for the following images:
+
+## Hero Section
+- hero-luxury.jpg - Main hero image showing luxury resort in Ain Sokhna
+
+## Service Icons (SVG format)
+- icon-resort.svg - Luxury resort icon
+- icon-tours.svg - Exclusive tours icon  
+- icon-dining.svg - Fine dining icon
+- icon-spa.svg - Spa services icon
+- icon-transport.svg - Private transport icon
+- icon-events.svg - Event planning icon
+
+## Gallery Images
+- gallery-1.jpg - Beachfront villas
+- gallery-2.jpg - Fine dining area
+- gallery-3.jpg - Spa treatment room
+- gallery-4.jpg - Yacht charter
+- gallery-5.jpg - Desert adventure
+- gallery-6.jpg - Cultural tour
+
+## Testimonial Images
+- testimonial-1.jpg - Sarah Johnson
+- testimonial-2.jpg - Michael Chen
+- testimonial-3.jpg - Emma Williams
+
+## Contact Icons (SVG format)
+- icon-location.svg - Location pin icon
+- icon-phone.svg - Phone icon
+- icon-email.svg - Email icon
+
+## Social Media Icons (SVG format)
+- icon-facebook.svg - Facebook icon
+- icon-instagram.svg - Instagram icon
+- icon-twitter.svg - Twitter icon
+- icon-linkedin.svg - LinkedIn icon
+
+## Favicon
+- favicon.ico - Website favicon
+
+## Image Specifications
+- Hero image: 1200x800px minimum
+- Gallery images: 600x400px minimum
+- Testimonial images: 120x120px (square)
+- Icons: 24x24px or 40x40px
+- All images should be optimized for web (WebP format preferred)
+- Include alt text for accessibility
+
+## Recommended Image Sources
+- Unsplash.com for high-quality stock photos
+- Pexels.com for free stock images
+- Freepik.com for icons and graphics
+- Custom photography for authentic brand images
+
+## Image Optimization
+- Use WebP format for better compression
+- Provide fallback JPEG/PNG formats
+- Implement lazy loading for better performance
+- Use appropriate image sizes for different screen densities
