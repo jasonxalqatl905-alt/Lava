@@ -8,6 +8,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <!-- Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer" />
   
   <!-- Open Graph -->
   <meta property="og:title" content="Mega Services | Luxury Tourism in Ain Sokhna" />
@@ -112,12 +114,44 @@
     <section id="gallery" class="section section-alt" aria-labelledby="gallery-title">
       <div class="container">
         <h2 id="gallery-title" class="section-title" data-aos="fade-up">Gallery</h2>
-        <div class="masonry" data-aos="fade-up" data-aos-delay="100">
-          <img src="assets/gallery-1.jpg" alt="Sunlit yacht deck" loading="lazy" width="600" height="400" />
-          <img src="assets/gallery-2.jpg" alt="Private beach cabana setup" loading="lazy" width="600" height="400" />
-          <img src="assets/gallery-3.jpg" alt="Fine dining under the stars" loading="lazy" width="600" height="400" />
-          <img src="assets/gallery-4.jpg" alt="Crystal clear Red Sea water" loading="lazy" width="600" height="400" />
-          <img src="assets/gallery-5.jpg" alt="Sunset over Ain Sokhna" loading="lazy" width="600" height="400" />
+        <div class="slideshow" data-slideshow data-aos="fade-up" data-aos-delay="100" aria-label="Image slideshow">
+          <div class="slides">
+            <figure class="slide active" id="slide-1">
+              <img src="assets/gallery-1.jpg" alt="Sunlit yacht deck" loading="lazy" width="800" height="500" />
+              <figcaption class="slide-overlay">Sunlit yacht deck</figcaption>
+            </figure>
+            <figure class="slide" id="slide-2">
+              <img src="assets/gallery-2.jpg" alt="Private beach cabana setup" loading="lazy" width="800" height="500" />
+              <figcaption class="slide-overlay">Private beach cabana setup</figcaption>
+            </figure>
+            <figure class="slide" id="slide-3">
+              <img src="assets/gallery-3.jpg" alt="Fine dining under the stars" loading="lazy" width="800" height="500" />
+              <figcaption class="slide-overlay">Fine dining under the stars</figcaption>
+            </figure>
+            <figure class="slide" id="slide-4">
+              <img src="assets/gallery-4.jpg" alt="Crystal clear Red Sea water" loading="lazy" width="800" height="500" />
+              <figcaption class="slide-overlay">Crystal clear Red Sea water</figcaption>
+            </figure>
+            <figure class="slide" id="slide-5">
+              <img src="assets/gallery-5.jpg" alt="Sunset over Ain Sokhna" loading="lazy" width="800" height="500" />
+              <figcaption class="slide-overlay">Sunset over Ain Sokhna</figcaption>
+            </figure>
+          </div>
+          <div class="slideshow-controls" aria-hidden="false">
+            <button class="slide-btn prev" type="button" aria-label="Previous slide">
+              <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+            </button>
+            <button class="slide-btn next" type="button" aria-label="Next slide">
+              <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div class="slideshow-indicators" role="tablist" aria-label="Choose slide">
+            <button class="indicator active" role="tab" aria-selected="true" aria-controls="slide-1" tabindex="0"></button>
+            <button class="indicator" role="tab" aria-selected="false" aria-controls="slide-2" tabindex="-1"></button>
+            <button class="indicator" role="tab" aria-selected="false" aria-controls="slide-3" tabindex="-1"></button>
+            <button class="indicator" role="tab" aria-selected="false" aria-controls="slide-4" tabindex="-1"></button>
+            <button class="indicator" role="tab" aria-selected="false" aria-controls="slide-5" tabindex="-1"></button>
+          </div>
         </div>
       </div>
     </section>
@@ -256,6 +290,16 @@
       </div>
     </section>
   </main>
+
+  <!-- Floating buttons -->
+  <div class="floating-buttons" aria-label="Floating actions">
+    <a class="floating-btn whatsapp" href="https://wa.me/201234567890" target="_blank" rel="noopener" aria-label="Chat on WhatsApp">
+      <i class="fa-brands fa-whatsapp" aria-hidden="true"></i>
+    </a>
+    <button type="button" class="floating-btn to-top" aria-label="Back to top">
+      <i class="fa-solid fa-arrow-up" aria-hidden="true"></i>
+    </button>
+  </div>
 
   <footer class="site-footer" role="contentinfo">
     <div class="container footer-inner">
